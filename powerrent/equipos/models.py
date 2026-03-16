@@ -12,17 +12,9 @@ class Categoria(models.Model):
     nombre = models.CharField(max_length=100, unique=True, verbose_name='Nombre')
     slug = models.SlugField(max_length=100, unique=True, blank=True)
     descripcion = models.TextField(blank=True, verbose_name='Descripción')
-
-    imagen = models.ImageField(
-        upload_to='categorias/',
-        null=True,
-        blank=True,
-        verbose_name='Imagen'
-    )
-
+    imagen = models.ImageField(upload_to='categorias/', null=True, blank=True, verbose_name='Imagen')
     orden = models.PositiveIntegerField(default=0, verbose_name='Orden de visualización')
     activo = models.BooleanField(default=True, verbose_name='Activo')
-
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -76,8 +68,7 @@ class Equipo(models.Model):
 
     # Identificación
     codigo_interno = models.CharField(
-        max_length=50,
-        unique=True,
+        max_length=50, unique=True,
         help_text="Código único del equipo",
         verbose_name='Código Interno'
     )
@@ -85,34 +76,28 @@ class Equipo(models.Model):
     modelo = models.CharField(max_length=100, blank=True, verbose_name='Modelo')
     numero_serie = models.CharField(max_length=100, blank=True, null=True, unique=True, verbose_name='Número de Serie')
 
-    # Precios
+    # Precios (DecimalField obligatorio para dinero, nunca float/double)
     precio_por_dia = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
+        max_digits=10, decimal_places=2,
         validators=[MinValueValidator(Decimal('0.01'))],
         verbose_name='Precio por Día'
     )
     precio_por_semana = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        null=True,
-        blank=True,
+        max_digits=10, decimal_places=2,
+        null=True, blank=True,
         help_text="Precio especial por semana (7 días)",
         verbose_name='Precio por Semana'
     )
     precio_por_mes = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        null=True,
-        blank=True,
+        max_digits=10, decimal_places=2,
+        null=True, blank=True,
         help_text="Precio especial por mes (30 días)",
         verbose_name='Precio por Mes'
     )
 
     # Depósito de garantía
     deposito_garantia = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
+        max_digits=10, decimal_places=2,
         default=Decimal('0.00'),
         help_text="Depósito requerido para alquilar el equipo",
         verbose_name='Depósito de Garantía'
@@ -120,27 +105,22 @@ class Equipo(models.Model):
 
     # Estado y disponibilidad
     estado = models.CharField(
-        max_length=20,
-        choices=EstadoEquipo.choices,
-        default=EstadoEquipo.DISPONIBLE,
-        verbose_name='Estado'
+        max_length=20, choices=EstadoEquipo.choices,
+        default=EstadoEquipo.DISPONIBLE, verbose_name='Estado'
     )
     disponible = models.BooleanField(default=True, verbose_name='Disponible')
     activo = models.BooleanField(default=True, verbose_name='Activo')
 
-    # Especificaciones técnicas
+    # Especificaciones técnicas (JSONField para datos flexibles)
     especificaciones = models.JSONField(
-        default=dict,
-        blank=True,
+        default=dict, blank=True,
         help_text="Especificaciones técnicas del equipo",
         verbose_name='Especificaciones Técnicas'
     )
 
     # Imagen principal
     imagen_principal = models.ImageField(
-        upload_to='equipos/%Y/%m/',
-        null=True,
-        blank=True,
+        upload_to='equipos/%Y/%m/', null=True, blank=True,
         verbose_name='Imagen Principal'
     )
 
@@ -172,7 +152,8 @@ class Equipo(models.Model):
 
     def consultar_disponibilidad(self, fecha_inicio, fecha_fin):
         """
-        Verifica si el equipo está disponible en un rango de fechas
+        Verifica si el equipo está disponible en un rango de fechas.
+        Considera reservas activas Y bloqueos de disponibilidad.
 
         Args:
             fecha_inicio: Fecha de inicio de la reserva
@@ -187,21 +168,31 @@ class Equipo(models.Model):
         if self.estado != self.EstadoEquipo.DISPONIBLE:
             return False
 
-        # Importación diferida para evitar circular imports
         from reservas.models import Reserva
 
-        # Verificar si hay reservas que se solapen
+        # Verificar reservas solapadas
         reservas_solapadas = self.reservas.filter(
             estado__in=[Reserva.EstadoReserva.CONFIRMADA, Reserva.EstadoReserva.EN_CURSO],
             fecha_inicio__lt=fecha_fin,
             fecha_fin__gt=fecha_inicio
         ).exists()
 
-        return not reservas_solapadas
+        if reservas_solapadas:
+            return False
+
+        # Verificar bloqueos de disponibilidad
+        bloqueos = self.bloqueos.filter(
+            activo=True,
+            fecha_inicio__lt=fecha_fin,
+            fecha_fin__gt=fecha_inicio
+        ).exists()
+
+        return not bloqueos
 
     def calcular_precio(self, fecha_inicio, fecha_fin):
         """
-        Calcula el precio total del alquiler según las fechas
+        Calcula el precio total del alquiler según las fechas.
+        Aplica precios especiales si se configuraron semana/mes.
 
         Returns:
             Decimal: Precio total
@@ -211,7 +202,6 @@ class Equipo(models.Model):
         if dias <= 0:
             return Decimal('0.00')
 
-        # Aplicar precios especiales si existen
         if dias >= 30 and self.precio_por_mes:
             meses = dias // 30
             dias_restantes = dias % 30
@@ -237,6 +227,12 @@ class Equipo(models.Model):
         self.disponible = True
         self.save(update_fields=['estado', 'disponible', 'updated_at'])
 
+    def enviar_a_mantenimiento(self, motivo=''):
+        """Envía el equipo a mantenimiento"""
+        self.estado = self.EstadoEquipo.MANTENIMIENTO
+        self.disponible = False
+        self.save(update_fields=['estado', 'disponible', 'updated_at'])
+
     def requiere_mantenimiento(self):
         """Verifica si el equipo requiere mantenimiento"""
         from django.utils import timezone
@@ -252,15 +248,12 @@ class ImagenEquipo(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     equipo = models.ForeignKey(
-        Equipo,
-        on_delete=models.CASCADE,
-        related_name='imagenes',
-        verbose_name='Equipo'
+        Equipo, on_delete=models.CASCADE,
+        related_name='imagenes', verbose_name='Equipo'
     )
     imagen = models.ImageField(upload_to='equipos/%Y/%m/', verbose_name='Imagen')
     descripcion = models.CharField(max_length=200, blank=True, verbose_name='Descripción')
     orden = models.PositiveIntegerField(default=0, verbose_name='Orden')
-
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -270,3 +263,87 @@ class ImagenEquipo(models.Model):
 
     def __str__(self):
         return f"Imagen de {self.equipo.nombre}"
+
+
+class BloqueoDisponibilidad(models.Model):
+    """
+    Bloquea la disponibilidad de un equipo por mantenimiento u otras razones.
+    Esto evita que los clientes puedan reservar el equipo en esas fechas.
+    """
+
+    class MotivoBloqueo(models.TextChoices):
+        MANTENIMIENTO = 'mantenimiento', 'Mantenimiento Programado'
+        REPARACION = 'reparacion', 'Reparación'
+        RESERVADO_ADMIN = 'reservado_admin', 'Reservado por Administración'
+        INSPECCION = 'inspeccion', 'Inspección Técnica'
+        OTRO = 'otro', 'Otro'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    equipo = models.ForeignKey(
+        Equipo, on_delete=models.CASCADE,
+        related_name='bloqueos', verbose_name='Equipo'
+    )
+    fecha_inicio = models.DateField(verbose_name='Fecha de Inicio')
+    fecha_fin = models.DateField(verbose_name='Fecha de Fin')
+    tipo_motivo = models.CharField(
+        max_length=20, choices=MotivoBloqueo.choices,
+        default=MotivoBloqueo.MANTENIMIENTO, verbose_name='Motivo'
+    )
+    motivo = models.CharField(max_length=300, verbose_name='Descripción del Motivo')
+    activo = models.BooleanField(default=True, verbose_name='Activo')
+    creado_por = models.ForeignKey(
+        'usuarios.Usuario', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='bloqueos_creados',
+        verbose_name='Creado por'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Bloqueo de Disponibilidad'
+        verbose_name_plural = 'Bloqueos de Disponibilidad'
+        ordering = ['-fecha_inicio']
+
+    def __str__(self):
+        return f"Bloqueo {self.equipo.nombre}: {self.fecha_inicio} → {self.fecha_fin} ({self.motivo})"
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.fecha_inicio and self.fecha_fin and self.fecha_inicio >= self.fecha_fin:
+            raise ValidationError('La fecha de fin debe ser posterior a la fecha de inicio.')
+
+
+class CalificacionEquipo(models.Model):
+    """
+    Calificación y reseña de un equipo por parte del cliente.
+    Los clientes pueden calificar equipos que han alquilado.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    equipo = models.ForeignKey(
+        Equipo, on_delete=models.CASCADE,
+        related_name='calificaciones', verbose_name='Equipo'
+    )
+    cliente = models.ForeignKey(
+        'usuarios.Usuario', on_delete=models.CASCADE,
+        related_name='calificaciones', verbose_name='Cliente'
+    )
+    reserva = models.OneToOneField(
+        'reservas.Reserva', on_delete=models.CASCADE,
+        related_name='calificacion', verbose_name='Reserva'
+    )
+    puntuacion = models.PositiveSmallIntegerField(
+        choices=[(i, f'{i} estrellas') for i in range(1, 6)],
+        verbose_name='Puntuación (1-5)'
+    )
+    comentario = models.TextField(blank=True, verbose_name='Comentario')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Calificación'
+        verbose_name_plural = 'Calificaciones'
+        ordering = ['-created_at']
+        unique_together = [('equipo', 'cliente', 'reserva')]
+
+    def __str__(self):
+        return f"{self.puntuacion}⭐ - {self.equipo.nombre} por {self.cliente.username}"

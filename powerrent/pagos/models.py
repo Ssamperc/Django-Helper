@@ -78,11 +78,15 @@ class Pago(models.Model):
         verbose_name='Estado'
     )
 
+    # Fechas
+    fecha_pago = models.DateTimeField(auto_now_add=True, verbose_name='Fecha de Pago')
+    fecha_procesado = models.DateTimeField(null=True, blank=True, verbose_name='Fecha Procesado')
+
     # Referencia externa (pasarela de pago)
     referencia_externa = models.CharField(
         max_length=200,
         blank=True,
-        help_text="ID de transacción en la pasarela de pago",
+        help_text="ID de transacción del procesador de pagos",
         verbose_name='Referencia Externa'
     )
 
@@ -92,62 +96,113 @@ class Pago(models.Model):
     # Auditoría
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    procesado_at = models.DateTimeField(null=True, blank=True, verbose_name='Procesado el')
 
     class Meta:
         verbose_name = 'Pago'
         verbose_name_plural = 'Pagos'
-        ordering = ['-created_at']
+        ordering = ['-fecha_pago']
         indexes = [
             models.Index(fields=['reserva', 'estado']),
-            models.Index(fields=['usuario', 'estado']),
+            models.Index(fields=['usuario', 'fecha_pago']),
             models.Index(fields=['numero_transaccion']),
         ]
 
     def __str__(self):
-        return f"Pago {self.numero_transaccion} - {self.get_tipo_pago_display()} ({self.monto})"
+        return f"Pago {self.numero_transaccion} - ${self.monto}"
 
     def save(self, *args, **kwargs):
         if not self.numero_transaccion:
-            self.numero_transaccion = 'TXN-' + ''.join(
+            self.numero_transaccion = 'PAY-' + ''.join(
                 random.choices(string.ascii_uppercase + string.digits, k=12)
             )
         super().save(*args, **kwargs)
 
     def procesar_pago(self):
         """
-        Procesa el pago (en una implementación real, llamaría a la pasarela)
+        Procesa el pago según el método seleccionado
 
         Returns:
             bool: True si el pago fue exitoso
         """
         from django.utils import timezone
 
+        if self.estado != self.EstadoPago.PENDIENTE:
+            raise ValueError("Solo se pueden procesar pagos pendientes")
+
         self.estado = self.EstadoPago.PROCESANDO
-        self.save(update_fields=['estado'])
+        self.save()
 
-        # Aquí iría la integración con Stripe/PayPal
-        # Por ahora simulamos un pago exitoso
-        self.estado = self.EstadoPago.COMPLETADO
-        self.procesado_at = timezone.now()
-        self.save(update_fields=['estado', 'procesado_at'])
+        try:
+            if self.metodo_pago == self.MetodoPago.STRIPE:
+                resultado = self._procesar_con_stripe()
+            elif self.metodo_pago == self.MetodoPago.PAYPAL:
+                resultado = self._procesar_con_paypal()
+            else:
+                # Pagos manuales (efectivo, transferencia, tarjeta presencial)
+                resultado = True
 
+            if resultado:
+                self.estado = self.EstadoPago.COMPLETADO
+                self.fecha_procesado = timezone.now()
+                self.save()
+                return True
+            else:
+                self.estado = self.EstadoPago.FALLIDO
+                self.save()
+                return False
+
+        except Exception as e:
+            self.estado = self.EstadoPago.FALLIDO
+            self.notas = f"Error: {str(e)}"
+            self.save()
+            return False
+
+    def _procesar_con_stripe(self):
+        """
+        Procesa pago con Stripe.
+        En producción se integraría con la API de Stripe.
+        """
+        # Aquí iría: stripe.PaymentIntent.create(amount=..., currency='cop', ...)
+        return True
+
+    def _procesar_con_paypal(self):
+        """
+        Procesa pago con PayPal.
+        En producción se integraría con la API de PayPal.
+        """
+        # Aquí iría la integración con PayPal SDK
         return True
 
     def reembolsar(self, motivo=''):
         """
-        Reembolsa el pago
+        Reembolsa el pago y crea un registro de reembolso
 
         Args:
             motivo: Motivo del reembolso
+
+        Returns:
+            Pago: El pago de reembolso creado
         """
         if self.estado != self.EstadoPago.COMPLETADO:
             raise ValueError("Solo se pueden reembolsar pagos completados")
 
+        # Crear registro de reembolso
+        pago_reembolso = Pago.objects.create(
+            reserva=self.reserva,
+            usuario=self.usuario,
+            monto=self.monto,
+            tipo_pago=self.TipoPago.REEMBOLSO,
+            metodo_pago=self.metodo_pago,
+            estado=self.EstadoPago.COMPLETADO,
+            notas=f"Reembolso de {self.numero_transaccion}. {motivo}"
+        )
+
         self.estado = self.EstadoPago.REEMBOLSADO
         if motivo:
-            self.notas += f"\nReembolso: {motivo}"
+            self.notas += f"\nReembolsado: {motivo}"
         self.save()
+
+        return pago_reembolso
 
     @property
     def es_completado(self):
