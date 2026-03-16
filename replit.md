@@ -4,6 +4,16 @@
 
 pnpm workspace monorepo using TypeScript. Each package manages its own dependencies.
 
+## PowerRent - Proyecto Django (Separado)
+
+Proyecto Django standalone en la carpeta `powerrent/`. Se ejecuta con Docker. Ver `powerrent/README.md` para instrucciones completas.
+
+- **Framework**: Python 3.11 + Django 4.2
+- **DB**: PostgreSQL 15 (via Docker Compose)
+- **Apps**: `usuarios`, `equipos`, `reservas`, `pagos`, `core`
+- **Ejecución**: `cd powerrent && docker-compose up --build`
+- **Seed data**: `docker-compose exec web python manage.py seed_data`
+
 ## Stack
 
 - **Monorepo tool**: pnpm workspaces
